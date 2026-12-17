@@ -113,7 +113,7 @@ function UNLOAD.preferred(machine)
 	return not isComputer
 end
 
-local BUILD = "TU Rava Hub v2.6.70"
+local BUILD = "TU Rava Hub v2.6.71"
 local debugStart = os.clock()
 local LOG_LIMIT = 4000
 local debugLines, debugIndex, debugLast = {}, 0, {}
@@ -7751,7 +7751,6 @@ task.spawn(function()
 end)
 
 UNLOAD.selenaLook.enable()
-pcall(UNLOAD.render3d.enable)
 for _, refresh in ipairs(toggleRefreshers) do refresh() end
 
 UNLOAD.handler = function(source)
