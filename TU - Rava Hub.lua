@@ -113,7 +113,7 @@ function UNLOAD.preferred(machine)
 	return not isComputer
 end
 
-local BUILD = "TU Rava Hub v2.6.74"
+local BUILD = "TU Rava Hub v2.6.75"
 local debugStart = os.clock()
 local LOG_LIMIT = 4000
 local debugLines, debugIndex, debugLast = {}, 0, {}
@@ -3254,17 +3254,16 @@ local function selenaTarget()
 	return nil
 end
 
-local function selenaPosition(unit)
-	if not unit or not unit.Parent then return nil end
-	if unit:IsA("BasePart") then return unit.Position end
-	local part = UNLOAD.safeThreatCore(unit)
-	return part and part.Position or nil
-end
-
 local function stopSelenaLook(reason)
 	if not selenaLook.active then return end
 	selenaLook.active = false
 	selenaLook.target = nil
+	local camera = workspace.CurrentCamera
+	local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if camera and humanoid and selenaLook.subject and camera.CameraSubject == selenaLook.subject then
+		camera.CameraSubject = humanoid
+	end
+	selenaLook.subject = nil
 	debugEvent("SELENA", "look_stopped", { reason=reason or "unknown" })
 end
 
@@ -3272,31 +3271,19 @@ local function selenaStep()
 	if not alive or not selenaLook.enabled then return end
 	local now = os.clock()
 	local unit = selenaTarget()
-	local destination = selenaPosition(unit)
-	if destination then
-		selenaLook.last, selenaLook.lastAt = destination, now
-	elseif selenaLook.last and now - selenaLook.lastAt < 4 then
-		destination = selenaLook.last
-	end
-	if selenaLook.chaseSeen and now - (selenaLook.lastAt or now) > 10 then
-		selenaLook.chaseSeen = false
-	end
+	local core = unit and (unit:IsA("BasePart") and unit or UNLOAD.safeThreatCore(unit))
 	local camera = workspace.CurrentCamera
-	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	local wanted = destination and camera
-		and (selenaLook.chaseSeen or (root and (root.Position - destination).Magnitude <= 60))
-	if not wanted then
-		stopSelenaLook(destination and "out_of_range" or "selena_unloaded")
-		return
-	end
-	if not selenaLook.active then
-		selenaLook.active = true
-		debugEvent("SELENA", "look_started", { trigger=selenaLook.chaseSeen and "chase" or "near" })
-	end
-	selenaLook.target = unit
-	local origin = camera.CFrame.Position
-	if (destination - origin).Magnitude > 0.1 then
-		camera.CFrame = CFrame.lookAt(origin, destination)
+	if core and core.Parent and camera then
+		selenaLook.lastAt = now
+		selenaLook.target = unit
+		if not selenaLook.active then
+			selenaLook.active = true
+			debugEvent("SELENA", "look_started", { part=core.Name })
+		end
+		selenaLook.subject = core
+		if camera.CameraSubject ~= core then camera.CameraSubject = core end
+	elseif selenaLook.active and now - (selenaLook.lastAt or 0) > 1.5 then
+		stopSelenaLook("selena_despawned")
 	end
 end
 
@@ -3592,8 +3579,7 @@ task.spawn(function()
 				elseif (arg == "Stopped" or arg == "Ended" or arg == "Finished")
 					and (hasSelenaMarker or not hasOtherMonsterMarker) then
 					UNLOAD.selenaLook.chaseSeen = false
-					UNLOAD.selenaLook.stop("chase_ended")
-				end
+								end
 				if arg == "Started" and UNLOAD.autoHideOn() and machineFarm and machineFarm.enabled then
 					increment("chases")
 					local pickupTravel = pickupCoordinator.owner ~= nil
