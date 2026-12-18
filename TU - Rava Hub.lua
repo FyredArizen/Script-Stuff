@@ -113,7 +113,7 @@ function UNLOAD.preferred(machine)
 	return not isComputer
 end
 
-local BUILD = "TU Rava Hub v2.6.73"
+local BUILD = "TU Rava Hub v2.6.74"
 local debugStart = os.clock()
 local LOG_LIMIT = 4000
 local debugLines, debugIndex, debugLast = {}, 0, {}
@@ -3261,17 +3261,10 @@ local function selenaPosition(unit)
 	return part and part.Position or nil
 end
 
-local SELENA_MOBILE = UserInputService.TouchEnabled
-
 local function stopSelenaLook(reason)
 	if not selenaLook.active then return end
 	selenaLook.active = false
 	selenaLook.target = nil
-	local camera = workspace.CurrentCamera
-	if selenaLook.setScriptable and camera and camera.CameraType == Enum.CameraType.Scriptable then
-		camera.CameraType = selenaLook.previousType or Enum.CameraType.Custom
-	end
-	selenaLook.setScriptable = false
 	debugEvent("SELENA", "look_stopped", { reason=reason or "unknown" })
 end
 
@@ -3282,35 +3275,14 @@ local function selenaStep()
 	local destination = selenaPosition(unit)
 	if destination then
 		selenaLook.last, selenaLook.lastAt = destination, now
-	elseif selenaLook.last and now - selenaLook.lastAt < (SELENA_MOBILE and 6 or 4) then
+	elseif selenaLook.last and now - selenaLook.lastAt < 4 then
 		destination = selenaLook.last
-	end
-	local camera = workspace.CurrentCamera
-	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	if SELENA_MOBILE then
-		if not (destination and camera and root) then
-			stopSelenaLook(destination and "no_character" or "selena_unloaded")
-			return
-		end
-		if not selenaLook.active then
-			selenaLook.active = true
-			debugEvent("SELENA", "look_started", { trigger=selenaLook.chaseSeen and "chase" or "loaded" })
-		end
-		selenaLook.target = unit
-		if camera.CameraType ~= Enum.CameraType.Scriptable then
-			selenaLook.previousType = camera.CameraType
-			selenaLook.setScriptable = true
-			camera.CameraType = Enum.CameraType.Scriptable
-		end
-		local eye = root.Position + Vector3.new(0, 1.5, 0)
-		if (destination - eye).Magnitude > 0.5 then
-			camera.CFrame = CFrame.lookAt(eye, destination)
-		end
-		return
 	end
 	if selenaLook.chaseSeen and now - (selenaLook.lastAt or now) > 10 then
 		selenaLook.chaseSeen = false
 	end
+	local camera = workspace.CurrentCamera
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 	local wanted = destination and camera
 		and (selenaLook.chaseSeen or (root and (root.Position - destination).Magnitude <= 60))
 	if not wanted then
@@ -3535,7 +3507,6 @@ local function bindHealthSource()
 			if playerPos then name, distance = nearestInfected(playerPos) end
 			increment("hits")
 			increment("totalDamage", previous - newValue)
-			UNLOAD.lastHitAt = os.clock()
 			if UNLOAD.webhook then
 				pcall(UNLOAD.webhook.onHit, previous, newValue, name, distance, playerPos and UNLOAD.threatList(playerPos) or "unknown")
 			end
@@ -3621,6 +3592,7 @@ task.spawn(function()
 				elseif (arg == "Stopped" or arg == "Ended" or arg == "Finished")
 					and (hasSelenaMarker or not hasOtherMonsterMarker) then
 					UNLOAD.selenaLook.chaseSeen = false
+					UNLOAD.selenaLook.stop("chase_ended")
 				end
 				if arg == "Started" and UNLOAD.autoHideOn() and machineFarm and machineFarm.enabled then
 					increment("chases")
@@ -3927,22 +3899,15 @@ leaveObjective = function(reason, force, waitSeconds)
 			debugEvent("MACHINE", "leave_cancelled_ui_appeared", { reason=reason,ui=uiType }, "INFO")
 			return
 		end
-		local function invoke()
-			return pcall(function()
-				local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
-				local remote = remotes and remotes:FindFirstChild("SkillCheck")
-				if not remote or not remote:IsA("RemoteFunction") then
-					error("SkillCheck RemoteFunction unavailable")
-				end
-				if autoHide then increment("autoHideExitSent") end
-				return remote:InvokeServer()
-			end)
-		end
-		local ok, response = invoke()
-		if not ok then
-			task.wait(0.1)
-			ok, response = invoke()
-		end
+		local ok, response = pcall(function()
+			local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+			local remote = remotes and remotes:FindFirstChild("SkillCheck")
+			if not remote or not remote:IsA("RemoteFunction") then
+				error("SkillCheck RemoteFunction unavailable")
+			end
+			if autoHide then increment("autoHideExitSent") end
+			return remote:InvokeServer()
+		end)
 		flight.successful = ok and response ~= false
 		flight.finished = true
 		if not ok or response == false then increment("skillcheckExitFailures") end
@@ -3953,15 +3918,9 @@ leaveObjective = function(reason, force, waitSeconds)
 				elapsedMs=math.floor((os.clock() - begin) * 1000 + 0.5) },
 			(not ok and "ERROR") or (response == false and "WARN" or "INFO"))
 	end)
-	local waitFor = waitSeconds or (forced and 0.18 or 0.12)
-	if forced and autoHide then
-		local urgent = os.clock() - (UNLOAD.lastHitAt or -math.huge) < 4
-			or (type(healthMonitor.old) == "number" and healthMonitor.old < 3)
-		waitFor = urgent and 0 or math.max(waitFor, 0.1)
-	end
-	local deadline = os.clock() + waitFor
+	local deadline = os.clock() + (waitSeconds or (forced and 0.18 or 0.12))
 	while not flight.finished and os.clock() < deadline do task.wait() end
-	if not flight.finished then
+	if not flight.finished and waitSeconds ~= 0 then
 		debugThrottled("leave_remote_pending", 2, "MACHINE", "leave_remote_pending",
 			{ reason=reason,escapeContinues=forced }, "WARN")
 	end
@@ -5435,54 +5394,6 @@ local function newMachineAutofarm()
 			blockEnemy="none",blockDistance=nil,
 		}
 		farm.hideState = hide
-		local function startExitWatch(target, reason)
-			if not target then return end
-			local token = {}
-			hide.watch = token
-			task.spawn(function()
-				local startedAt = os.clock()
-				local lastSend = startedAt
-				local attempts = 0
-				local baseProgress = getProgress(target)
-				while alive and hide.watch == token and os.clock() - startedAt < 4 do
-					task.wait(0.2)
-					if not hide.active then break end
-					local now = os.clock()
-					local root = getPlayerRoot()
-					local prompt = getPrompt(target)
-					local part = prompt and getPromptPart(prompt, target)
-					local nearMachine = root ~= nil and part ~= nil and (root.Position - part.Position).Magnitude < 8
-					local progress = getProgress(target)
-					local advancing = progress ~= nil and baseProgress ~= nil and progress > baseProgress + 0.05
-						and part ~= nil and UNLOAD.otherAt(part.Position, 40) == nil
-					baseProgress = progress or baseProgress
-					local attached = skillcheckVisible() or advancing or (nearMachine and now - startedAt > 0.8)
-					if attached and attempts < 4 and now - lastSend >= 0.3 then
-						attempts += 1
-						lastSend = now
-						increment("exitWatchResends")
-						debugEvent("HIDE", "exit_watch_resend", { attempt=attempts,reason=reason,
-							skillcheck=skillcheckVisible(),advancing=advancing,nearMachine=nearMachine }, "WARN")
-						leaveObjective("auto_hide_retry", true, 0.4)
-						if attempts >= 2 then
-							local character = player.Character
-							local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-							if root then root.Anchored = false end
-							if humanoid then
-								humanoid.PlatformStand = false
-								humanoid.Sit = false
-								pcall(humanoid.ChangeState, humanoid, Enum.HumanoidStateType.GettingUp)
-							end
-						end
-						if nearMachine and hide.active then
-							pcall(goHideShelter, function() return alive and hide.active end)
-						end
-					elseif not attached and now - startedAt > 1.4 then
-						break
-					end
-				end
-			end)
-		end
 		local function beginHide(reason, shouldRelocate, shouldExit)
 			if not UNLOAD.autoHideOn() then return end
 			local now = os.clock()
@@ -5497,20 +5408,9 @@ local function newMachineAutofarm()
 				hide.lastAlternativeCheck = -math.huge
                 hide.lastStallAlert = -math.huge
 				hide.blockReason,hide.blockEnemy,hide.blockDistance = "none","none",nil
-				if reason == "chase" then
-					if now - (hide.lastChaseAt or -math.huge) < 45 then
-						hide.chaseStreak = math.min((hide.chaseStreak or 0) + 1, 3)
-					else
-						hide.chaseStreak = 0
-					end
-					hide.lastChaseAt = now
-					hide.minSeconds = MACHINE.HideMinSeconds * 2 ^ hide.chaseStreak
-				else
-					hide.minSeconds = MACHINE.HideMinSeconds
-				end
 				increment("hideStarts")
 				debugEvent("HIDE","entered", { reason=reason,
-					minimum=hide.minSeconds,clear=MACHINE.HideClearSeconds,streak=hide.chaseStreak or 0,
+					minimum=MACHINE.HideMinSeconds,clear=MACHINE.HideClearSeconds,
 					target=farm.target and farm.target.Name or "none" }, "WARN")
 			elseif shouldRelocate then
 				hide.relocate = true
@@ -5521,7 +5421,6 @@ local function newMachineAutofarm()
 			if shouldExit and (reason == "damage" or reason == "critical_health"
 				or reason == "stage_threat" or chase.exitRequestedSerial ~= chase.serial) then
 				leaveObjective("auto_hide_" .. reason,true,0)
-				startExitWatch(farm.target, reason)
 				if reason == "chase" then chase.exitRequestedSerial=chase.serial end
 			end
 			farm.placed = false
@@ -5529,7 +5428,7 @@ local function newMachineAutofarm()
 			lastPrompt = nil
 			lastProgress = nil
 			usedItem = false
-			chase.holdUntil = math.max(chase.holdUntil,hide.since + (hide.minSeconds or MACHINE.HideMinSeconds))
+			chase.holdUntil = math.max(chase.holdUntil,hide.since + MACHINE.HideMinSeconds)
 		end
 		local function handleHide()
 			if not hide.active then return false end
@@ -5651,7 +5550,7 @@ local function newMachineAutofarm()
                 end
             end
 			local cleared = hide.clearSince and now-hide.clearSince >= MACHINE.HideClearSeconds
-			if cleared and now-hide.since >= (hide.minSeconds or MACHINE.HideMinSeconds)
+			if cleared and now-hide.since >= MACHINE.HideMinSeconds
 				and now >= chase.holdUntil then
 				hide.active=false
 				chase.eventActive=false
