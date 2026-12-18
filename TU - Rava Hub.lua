@@ -113,7 +113,7 @@ function UNLOAD.preferred(machine)
 	return not isComputer
 end
 
-local BUILD = "TU Rava Hub v2.6.71"
+local BUILD = "TU Rava Hub v2.6.73"
 local debugStart = os.clock()
 local LOG_LIMIT = 4000
 local debugLines, debugIndex, debugLast = {}, 0, {}
@@ -3261,14 +3261,17 @@ local function selenaPosition(unit)
 	return part and part.Position or nil
 end
 
+local SELENA_MOBILE = UserInputService.TouchEnabled
+
 local function stopSelenaLook(reason)
 	if not selenaLook.active then return end
 	selenaLook.active = false
 	selenaLook.target = nil
 	local camera = workspace.CurrentCamera
-	if camera and camera.CameraType == Enum.CameraType.Scriptable then
+	if selenaLook.setScriptable and camera and camera.CameraType == Enum.CameraType.Scriptable then
 		camera.CameraType = selenaLook.previousType or Enum.CameraType.Custom
 	end
+	selenaLook.setScriptable = false
 	debugEvent("SELENA", "look_stopped", { reason=reason or "unknown" })
 end
 
@@ -3279,29 +3282,49 @@ local function selenaStep()
 	local destination = selenaPosition(unit)
 	if destination then
 		selenaLook.last, selenaLook.lastAt = destination, now
-	elseif selenaLook.last and now - selenaLook.lastAt < 6 then
+	elseif selenaLook.last and now - selenaLook.lastAt < (SELENA_MOBILE and 6 or 4) then
 		destination = selenaLook.last
 	end
 	local camera = workspace.CurrentCamera
 	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	if not (destination and camera and root) then
-		stopSelenaLook(destination and "no_character" or "selena_unloaded")
+	if SELENA_MOBILE then
+		if not (destination and camera and root) then
+			stopSelenaLook(destination and "no_character" or "selena_unloaded")
+			return
+		end
+		if not selenaLook.active then
+			selenaLook.active = true
+			debugEvent("SELENA", "look_started", { trigger=selenaLook.chaseSeen and "chase" or "loaded" })
+		end
+		selenaLook.target = unit
+		if camera.CameraType ~= Enum.CameraType.Scriptable then
+			selenaLook.previousType = camera.CameraType
+			selenaLook.setScriptable = true
+			camera.CameraType = Enum.CameraType.Scriptable
+		end
+		local eye = root.Position + Vector3.new(0, 1.5, 0)
+		if (destination - eye).Magnitude > 0.5 then
+			camera.CFrame = CFrame.lookAt(eye, destination)
+		end
+		return
+	end
+	if selenaLook.chaseSeen and now - (selenaLook.lastAt or now) > 10 then
+		selenaLook.chaseSeen = false
+	end
+	local wanted = destination and camera
+		and (selenaLook.chaseSeen or (root and (root.Position - destination).Magnitude <= 60))
+	if not wanted then
+		stopSelenaLook(destination and "out_of_range" or "selena_unloaded")
 		return
 	end
 	if not selenaLook.active then
 		selenaLook.active = true
-		if camera.CameraType ~= Enum.CameraType.Scriptable then
-			selenaLook.previousType = camera.CameraType
-		end
-		debugEvent("SELENA", "look_started", { trigger=selenaLook.chaseSeen and "chase" or "loaded" })
+		debugEvent("SELENA", "look_started", { trigger=selenaLook.chaseSeen and "chase" or "near" })
 	end
 	selenaLook.target = unit
-	if camera.CameraType ~= Enum.CameraType.Scriptable then
-		camera.CameraType = Enum.CameraType.Scriptable
-	end
-	local eye = root.Position + Vector3.new(0, 1.5, 0)
-	if (destination - eye).Magnitude > 0.5 then
-		camera.CFrame = CFrame.lookAt(eye, destination)
+	local origin = camera.CFrame.Position
+	if (destination - origin).Magnitude > 0.1 then
+		camera.CFrame = CFrame.lookAt(origin, destination)
 	end
 end
 
@@ -3512,6 +3535,10 @@ local function bindHealthSource()
 			if playerPos then name, distance = nearestInfected(playerPos) end
 			increment("hits")
 			increment("totalDamage", previous - newValue)
+			UNLOAD.lastHitAt = os.clock()
+			if UNLOAD.webhook then
+				pcall(UNLOAD.webhook.onHit, previous, newValue, name, distance, playerPos and UNLOAD.threatList(playerPos) or "unknown")
+			end
 			if newValue > 0 then
 				UNLOAD.damageRetreatSerial = (UNLOAD.damageRetreatSerial or 0) + 1
 			end
@@ -3594,7 +3621,6 @@ task.spawn(function()
 				elseif (arg == "Stopped" or arg == "Ended" or arg == "Finished")
 					and (hasSelenaMarker or not hasOtherMonsterMarker) then
 					UNLOAD.selenaLook.chaseSeen = false
-					UNLOAD.selenaLook.stop("chase_ended")
 				end
 				if arg == "Started" and UNLOAD.autoHideOn() and machineFarm and machineFarm.enabled then
 					increment("chases")
@@ -3928,7 +3954,11 @@ leaveObjective = function(reason, force, waitSeconds)
 			(not ok and "ERROR") or (response == false and "WARN" or "INFO"))
 	end)
 	local waitFor = waitSeconds or (forced and 0.18 or 0.12)
-	if forced and autoHide then waitFor = math.max(waitFor, 0.4) end
+	if forced and autoHide then
+		local urgent = os.clock() - (UNLOAD.lastHitAt or -math.huge) < 4
+			or (type(healthMonitor.old) == "number" and healthMonitor.old < 3)
+		waitFor = urgent and 0 or math.max(waitFor, 0.1)
+	end
 	local deadline = os.clock() + waitFor
 	while not flight.finished and os.clock() < deadline do task.wait() end
 	if not flight.finished then
@@ -6938,6 +6968,22 @@ do
 			end
 		end
 	end)
+	function W.onHit(previous, newValue, attacker, distance, threats)
+		if not OPTIONS.WebhookEnabled or not W.valid() then return end
+		local now = os.clock()
+		if now - (W.lastHitSent or -math.huge) < 3 then return end
+		W.lastHitSent = now
+		W.send({ username="TU Rava Hub",embeds={{
+			title="Player hit",color=16705372,
+			fields={
+				field("Health", previous .. " -> " .. newValue),
+				field("Nearest", attacker and (attacker .. (distance and string.format(" (%.0f studs)", distance) or "")) or "none"),
+				field("Nearby", threats or "unknown"),
+				field("Total machines done", SESSION.Machines),
+			},
+			footer={ text=BUILD },timestamp=os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		}}})
+	end
 	function W.test()
 		if not W.valid() then
 			debugEvent("WEBHOOK", "invalid_url", nil, "WARN")
